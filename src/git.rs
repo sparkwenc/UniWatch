@@ -131,12 +131,13 @@ fn discover_repository(
             Ok(Some(repository)) => {
                 discover_repository(&repository, Some(index), depth + 1, tree, seen)?;
             }
-            Ok(None) => tree.missing.push(MissingSubmodule {
+            Ok(None) if seen.insert(child.clone()) => tree.missing.push(MissingSubmodule {
                 relative_path: child.strip_prefix(&tree.root).unwrap_or(&child).to_owned(),
                 path: child,
                 parent: index,
                 depth: depth + 1,
             }),
+            Ok(None) => {}
             Err(error) => return Err(error),
         }
     }
@@ -369,5 +370,20 @@ mod tests {
 
         assert_eq!(tree.repositories.len(), 1);
         assert!(tree.missing.is_empty());
+    }
+
+    #[test]
+    fn deduplicates_repeated_missing_submodule_paths() {
+        let temp = TempDir::new();
+        let root = temp.init("root");
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \"one\"]\n\tpath = missing\n[submodule \"two\"]\n\tpath = missing\n",
+        )
+        .unwrap();
+
+        let tree = RepositoryTree::discover(&root).unwrap();
+
+        assert_eq!(tree.missing.len(), 1);
     }
 }
