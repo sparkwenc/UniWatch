@@ -2,6 +2,7 @@
 name = "uniwatch"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Watch nested Git workspaces"
 license = "MIT"
 
@@ -12,3 +13,10 @@ shell-words = "1.1.0"
 [[bin]]
 name = "wch"
 path = "src/main.rs"
+
+[[bench]]
+name = "workspace"
+harness = false
+
+[profile.bench]
+debug = 1
