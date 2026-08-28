@@ -22,17 +22,6 @@ Options can be combined. Actions run in `-e`, `-l`, `-c`, `-i` order, matching t
 
 `wch -c` checks every repository with a bounded worker pool. Repositories whose current branch has a configured remote are fetched in parallel, then compared with their upstream. Fetches are cached for 300 seconds; set `WCH_FETCH_TTL=0` or pass `-f` to refresh every time. Set `NO_COLOR` to disable ANSI colors.
 
-## Performance
-
-Release benchmark on arm64 macOS 26.5.2 with 16 nested local repositories and 20 iterations:
-
-| Operation | Before | Current |
-| --- | ---: | ---: |
-| Discovery | 272.153 ms | 1.031 ms |
-| Parallel check | 97.389 ms | 41.087 ms |
-
-Run the same benchmark with `WCH_BENCH_REPOS=16 WCH_BENCH_ITERS=20 cargo bench --bench workspace`.
-
 ## Issue Format
 
 Each repository may contain a `.issue` file:
