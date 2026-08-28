@@ -49,7 +49,7 @@ fn lists_repositories_and_issues_from_nested_directory() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("Repositories"));
+    assert!(stdout.contains("Listing repos..."));
     assert!(stdout.contains(temp.0.file_name().unwrap().to_str().unwrap()));
     assert!(stdout.contains("integration failure"));
 }
@@ -83,9 +83,10 @@ fn checks_a_repository_without_a_remote() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("Workspace status"));
-    assert!(stdout.contains("no remote"));
-    assert!(stdout.contains("Checked 1 repositories"));
+    assert!(stdout.contains("Watching status of repos..."));
+    assert!(stdout.contains("Watching status of repos done (1 repo"));
+    assert!(!stdout.contains("Watching repo"));
+    assert!(!stdout.contains("\x1b["));
 }
 
 #[test]

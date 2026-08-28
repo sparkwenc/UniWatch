@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
 use chrono::{DateTime, Datelike, Local, LocalResult, NaiveDate, TimeZone};
 
-use crate::{FetchState, Issue, IssueKind, RepositoryTree, WorkspaceCheck};
+use crate::{CheckEvent, FetchState, Issue, IssueKind, RepositoryTree, WorkspaceCheck};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Palette {
@@ -21,6 +22,116 @@ impl Palette {
 
     fn reset(self) -> &'static str {
         self.code("\x1b[0m")
+    }
+}
+
+pub struct CheckProgress {
+    repositories: Vec<String>,
+    active: BTreeMap<usize, String>,
+    completed: usize,
+    failed: usize,
+    frame: usize,
+    visible: bool,
+    palette: Palette,
+}
+
+impl CheckProgress {
+    pub fn new(tree: &RepositoryTree, palette: Palette) -> Self {
+        Self {
+            repositories: tree
+                .repositories
+                .iter()
+                .map(|repository| {
+                    shorten(
+                        &repository
+                            .path
+                            .file_name()
+                            .unwrap_or(repository.path.as_os_str())
+                            .to_string_lossy(),
+                        24,
+                    )
+                })
+                .collect(),
+            active: BTreeMap::new(),
+            completed: 0,
+            failed: 0,
+            frame: 0,
+            visible: false,
+            palette,
+        }
+    }
+
+    pub fn update(&mut self, event: CheckEvent) {
+        match event {
+            CheckEvent::FetchStarted { repository, remote } => {
+                self.active.insert(repository, shorten(&remote, 16));
+            }
+            CheckEvent::FetchFinished {
+                repository,
+                success,
+                ..
+            } => {
+                self.active.remove(&repository);
+                self.completed += 1;
+                self.failed += usize::from(!success);
+            }
+        }
+    }
+
+    pub fn tick(&mut self, mut output: impl Write) -> io::Result<()> {
+        if self.active.is_empty() && self.completed > 0 {
+            return self.clear(output);
+        }
+        const FRAMES: [char; 10] = [
+            '\u{280b}', '\u{2819}', '\u{2839}', '\u{2838}', '\u{283c}', '\u{2834}', '\u{2826}',
+            '\u{2827}', '\u{2807}', '\u{280f}',
+        ];
+        let mut message = if let Some((repository, remote)) = self.active.first_key_value() {
+            format!(
+                "Fetching {remote} for {}",
+                self.repositories
+                    .get(*repository)
+                    .map_or("unknown repository", String::as_str)
+            )
+        } else {
+            format!("Checking {} repositories", self.repositories.len())
+        };
+        if self.active.len() > 1 {
+            let additional = self.active.len() - 1;
+            message.push_str(&format!(
+                " (+{additional} remote{})",
+                if additional == 1 { "" } else { "s" }
+            ));
+        }
+        if self.completed > 0 {
+            message.push_str(&format!(
+                " \u{b7} {} refreshed",
+                self.completed - self.failed
+            ));
+        }
+        if self.failed > 0 {
+            message.push_str(&format!(" \u{b7} {} failed", self.failed));
+        }
+        write!(
+            output,
+            "\r\x1b[2K{}{}{} {message}",
+            self.palette.code("\x1b[36m"),
+            FRAMES[self.frame],
+            self.palette.reset()
+        )?;
+        output.flush()?;
+        self.frame = (self.frame + 1) % FRAMES.len();
+        self.visible = true;
+        Ok(())
+    }
+
+    pub fn clear(&mut self, mut output: impl Write) -> io::Result<()> {
+        if self.visible {
+            write!(output, "\r\x1b[2K")?;
+            output.flush()?;
+            self.visible = false;
+        }
+        Ok(())
     }
 }
 
@@ -51,7 +162,7 @@ pub fn write_list(
 ) -> io::Result<()> {
     writeln!(
         output,
-        "{}Repositories{}\n",
+        "{}Listing repos...{}\n",
         palette.code("\x1b[36m"),
         palette.reset()
     )?;
@@ -86,7 +197,12 @@ pub fn write_list(
             palette.reset(),
         )?;
     }
-    writeln!(output)
+    writeln!(
+        output,
+        "\n{}\u{2705} Listing repos done{}\n",
+        palette.code("\x1b[32m"),
+        palette.reset()
+    )
 }
 
 pub fn write_issues(
@@ -97,7 +213,7 @@ pub fn write_issues(
 ) -> io::Result<bool> {
     writeln!(
         output,
-        "{}Issues{}\n",
+        "{}Watching issues of repos...{}\n",
         palette.code("\x1b[36m"),
         palette.reset()
     )?;
@@ -110,7 +226,9 @@ pub fn write_issues(
         let indent = "   ".repeat(repository.depth);
         writeln!(
             output,
-            "{indent}\u{1f4c2} {}{}{}",
+            "{indent}\u{1f4c2} {}Watching repo{} {}{}{}",
+            palette.code("\x1b[36m"),
+            palette.reset(),
             palette.code("\x1b[35m"),
             display_path(tree, &repository.relative_path),
             palette.reset()
@@ -122,7 +240,7 @@ pub fn write_issues(
             had_errors = true;
             writeln!(
                 output,
-                "{indent}{}! unable to read {}: {error}{}",
+                "{indent}{}\u{26a0}\u{fe0f} Unable to read {}: {error}{}",
                 palette.code("\x1b[31m"),
                 issue_file.path.display(),
                 palette.reset()
@@ -132,7 +250,7 @@ pub fn write_issues(
             had_errors = true;
             writeln!(
                 output,
-                "{indent}{}! malformed issue header at line {}: {}{}",
+                "{indent}{}\u{26a0}\u{fe0f} Malformed issue header at line {}: {}{}",
                 palette.code("\x1b[31m"),
                 error.line,
                 error.header,
@@ -141,6 +259,18 @@ pub fn write_issues(
         }
         writeln!(output)?;
     }
+    writeln!(
+        output,
+        "{}{} Watching issues of repos {}{}\n",
+        palette.code(if had_errors { "\x1b[31m" } else { "\x1b[32m" }),
+        if had_errors { "\u{274c}" } else { "\u{2705}" },
+        if had_errors {
+            "completed with errors"
+        } else {
+            "done"
+        },
+        palette.reset()
+    )?;
     Ok(had_errors)
 }
 
@@ -152,74 +282,38 @@ pub fn write_check(
 ) -> io::Result<()> {
     writeln!(
         output,
-        "{}Workspace status{} {}({} repositories, {} workers){}\n",
+        "{}Watching status of repos...{}\n",
         palette.code("\x1b[36m"),
-        palette.reset(),
-        palette.code("\x1b[90m"),
-        report.repositories.len(),
-        report.workers,
         palette.reset()
     )?;
 
     for (repository, status) in tree.repositories.iter().zip(&report.repositories) {
+        if !status_is_notable(status) {
+            continue;
+        }
         let indent = "   ".repeat(repository.depth);
-        let notable = status.failed()
-            || status.dirty == Some(true)
-            || status.ahead > 0
-            || status.behind > 0
-            || !status.warnings.is_empty();
-        let (symbol, color) = if status.failed() {
-            ('\u{2717}', "\x1b[31m")
-        } else if notable {
-            ('\u{26a0}', "\x1b[33m")
-        } else {
-            ('\u{2713}', "\x1b[32m")
-        };
-        let mut details = Vec::new();
-        details.push(match status.dirty {
-            Some(true) => "dirty".into(),
-            Some(false) => "clean".into(),
-            None => "status unavailable".into(),
-        });
-        if let Some(branch) = &status.branch {
-            details.push(match &status.upstream {
-                Some(upstream) => format!("{branch} -> {upstream}"),
-                None => branch.clone(),
-            });
-        } else {
-            details.push("detached HEAD".into());
-        }
-        if status.ahead == 0 && status.behind == 0 && status.upstream.is_some() {
-            details.push("up to date".into());
-        } else {
-            if status.ahead > 0 {
-                details.push(format!("{} ahead", status.ahead));
-            }
-            if status.behind > 0 {
-                details.push(format!("{} behind", status.behind));
-            }
-        }
-        match &status.fetch {
-            FetchState::NotConfigured => details.push("no remote".into()),
-            FetchState::Local => details.push("local upstream".into()),
-            FetchState::Cached { remote } => details.push(format!("cached {remote}")),
-            FetchState::Fetched { remote } => details.push(format!("fetched {remote}")),
-            FetchState::Failed { remote, .. } => details.push(format!("fetch {remote} failed")),
-        }
         writeln!(
             output,
-            "{indent}{}{symbol}{} {}{}{}  {}",
-            palette.code(color),
+            "{indent}\u{1f4c2} {}Watching repo{} {}{}{}",
+            palette.code("\x1b[36m"),
             palette.reset(),
             palette.code("\x1b[35m"),
             display_path(tree, &repository.relative_path),
-            palette.reset(),
-            details.join(" | ")
+            palette.reset()
         )?;
+        if status.dirty == Some(true) {
+            writeln!(output, "{indent}\u{26a0}\u{fe0f} Working tree not clean")?;
+        }
+        if status.ahead > 0 {
+            write_divergence(&mut output, &indent, status, true, palette)?;
+        }
+        if status.behind > 0 {
+            write_divergence(&mut output, &indent, status, false, palette)?;
+        }
         for warning in &status.warnings {
             writeln!(
                 output,
-                "{indent}  {}! {warning}{}",
+                "{indent}\u{26a0}\u{fe0f} {}{warning}{}",
                 palette.code("\x1b[33m"),
                 palette.reset()
             )?;
@@ -227,7 +321,7 @@ pub fn write_check(
         if let FetchState::Failed { message, .. } = &status.fetch {
             writeln!(
                 output,
-                "{indent}  {}! {message}{}",
+                "{indent}\u{26a0}\u{fe0f} {}{message}{}",
                 palette.code("\x1b[31m"),
                 palette.reset()
             )?;
@@ -235,34 +329,97 @@ pub fn write_check(
         for error in &status.errors {
             writeln!(
                 output,
-                "{indent}  {}! {error}{}",
+                "{indent}\u{26a0}\u{fe0f} {}{error}{}",
                 palette.code("\x1b[31m"),
                 palette.reset()
             )?;
         }
+        writeln!(output)?;
     }
     for module in &tree.missing {
         writeln!(
             output,
-            "{}{}\u{2717}{} {}{}{}  not initialized",
+            "{}\u{1f4c2} {}Watching repo{} {}{}{}",
             "   ".repeat(module.depth),
-            palette.code("\x1b[31m"),
+            palette.code("\x1b[36m"),
             palette.reset(),
             palette.code("\x1b[35m"),
             display_path(tree, &module.relative_path),
             palette.reset()
         )?;
+        writeln!(
+            output,
+            "{}\u{26a0}\u{fe0f} {}Submodule is not initialized{}\n",
+            "   ".repeat(module.depth),
+            palette.code("\x1b[31m"),
+            palette.reset()
+        )?;
     }
+    let refreshed = report
+        .repositories
+        .iter()
+        .filter(|status| matches!(status.fetch, FetchState::Fetched { .. }))
+        .count();
+    let refresh_summary = if refreshed == 0 {
+        String::new()
+    } else {
+        format!(
+            ", {refreshed} remote{} refreshed",
+            if refreshed == 1 { "" } else { "s" }
+        )
+    };
+    let repositories = report.repositories.len();
     writeln!(
         output,
-        "\n{}Checked {} repositories in {:.1} ms{}\n",
+        "{}{} Watching status of repos {} ({repositories} repo{}{refresh_summary}, {:.1} ms){}\n",
         palette.code(if report.failed() {
             "\x1b[31m"
         } else {
             "\x1b[32m"
         }),
-        report.repositories.len(),
+        if report.failed() {
+            "\u{274c}"
+        } else {
+            "\u{2705}"
+        },
+        if report.failed() {
+            "completed with errors"
+        } else {
+            "done"
+        },
+        if repositories == 1 { "" } else { "s" },
         report.elapsed.as_secs_f64() * 1_000.0,
+        palette.reset()
+    )
+}
+
+fn status_is_notable(status: &crate::RepositoryCheck) -> bool {
+    status.failed()
+        || status.dirty == Some(true)
+        || status.ahead > 0
+        || status.behind > 0
+        || (status.branch.is_some() && !status.warnings.is_empty())
+}
+
+fn write_divergence(
+    output: &mut impl Write,
+    indent: &str,
+    status: &crate::RepositoryCheck,
+    ahead: bool,
+    palette: Palette,
+) -> io::Result<()> {
+    let branch = status.branch.as_deref().unwrap_or("HEAD");
+    let upstream = status.upstream.as_deref().unwrap_or("upstream");
+    let count = if ahead { status.ahead } else { status.behind };
+    writeln!(
+        output,
+        "{indent}{} {}{branch}{} is {count} commit{} {} {}{upstream}{}",
+        if ahead { "\u{23eb}" } else { "\u{23ec}" },
+        palette.code("\x1b[32m"),
+        palette.reset(),
+        if count == 1 { "" } else { "s" },
+        if ahead { "ahead of" } else { "behind" },
+        palette.code("\x1b[33m"),
         palette.reset()
     )
 }
@@ -275,15 +432,18 @@ fn write_issue(
     now: DateTime<Local>,
 ) -> io::Result<()> {
     let label = match issue.kind {
-        IssueKind::Problem => "? ".to_owned(),
+        IssueKind::Problem => "\u{2049}\u{fe0f} ".to_owned(),
         IssueKind::Todo { deadline: None } => format!(
-            "! {}(optional){} ",
+            "\u{26a0}\u{fe0f} {}(optional){} ",
             palette.code("\x1b[33m"),
             palette.reset()
         ),
         IssueKind::Todo {
             deadline: Some(deadline),
-        } => format!("! {} ", deadline_label(deadline, now, palette)),
+        } => format!(
+            "\u{26a0}\u{fe0f} {} ",
+            deadline_label(deadline, now, palette)
+        ),
     };
     let mut content = issue.content.iter();
     writeln!(
@@ -334,6 +494,14 @@ fn display_path<'a>(tree: &'a RepositoryTree, relative: &'a Path) -> String {
             .into_owned()
     } else {
         relative.display().to_string()
+    }
+}
+
+fn shorten(value: &str, maximum: usize) -> String {
+    if value.chars().count() <= maximum {
+        value.into()
+    } else {
+        format!("{}...", value.chars().take(maximum - 3).collect::<String>())
     }
 }
 
@@ -391,8 +559,9 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
 
         assert!(!had_errors);
-        assert!(output.contains("\u{1f4c2} root"));
-        assert!(output.contains("? broken"));
+        assert!(output.contains("\u{1f4c2} Watching repo root"));
+        assert!(output.contains("\u{2049}\u{fe0f} broken"));
+        assert!(output.contains("\u{2705} Watching issues of repos done"));
     }
 
     #[test]
@@ -434,8 +603,69 @@ mod tests {
         write_check(&mut output, &tree, &report, Palette::default()).unwrap();
         let output = String::from_utf8(output).unwrap();
 
-        assert!(output.contains("root  clean | main -> origin/main | up to date | fetched origin"));
-        assert!(output.contains("modules/child  dirty | detached HEAD | no remote"));
-        assert!(output.contains("modules/missing  not initialized"));
+        assert!(!output.contains("Watching repo root"));
+        assert!(output.contains("Watching repo modules/child"));
+        assert!(output.contains("Working tree not clean"));
+        assert!(output.contains("Submodule is not initialized"));
+        assert!(output.contains("1 remote refreshed"));
+    }
+
+    #[test]
+    fn spinner_rewrites_one_line_and_clears_it() {
+        let tree = tree();
+        let mut progress = CheckProgress::new(&tree, Palette::default());
+        let mut output = Vec::new();
+
+        progress.update(CheckEvent::FetchStarted {
+            repository: 0,
+            remote: "origin".into(),
+        });
+        progress.update(CheckEvent::FetchStarted {
+            repository: 1,
+            remote: "upstream".into(),
+        });
+        progress.tick(&mut output).unwrap();
+        progress.update(CheckEvent::FetchFinished {
+            repository: 0,
+            remote: "origin".into(),
+            success: true,
+        });
+        progress.tick(&mut output).unwrap();
+        progress.update(CheckEvent::FetchFinished {
+            repository: 1,
+            remote: "upstream".into(),
+            success: true,
+        });
+        progress.tick(&mut output).unwrap();
+        progress.clear(&mut output).unwrap();
+        let output = String::from_utf8(output).unwrap();
+
+        assert!(output.contains("\r\x1b[2K\u{280b} Fetching origin for root"));
+        assert!(output.contains("(+1 remote)"));
+        assert!(output.contains("1 refreshed"));
+        assert!(output.ends_with("\r\x1b[2K"));
+    }
+
+    #[test]
+    fn shortens_spinner_labels_to_avoid_wrapping() {
+        assert_eq!(shorten("short", 8), "short");
+        assert_eq!(shorten("long repository name", 8), "long ...");
+    }
+
+    #[test]
+    fn clean_detached_head_is_not_reported_as_an_issue() {
+        let status = crate::RepositoryCheck {
+            path: "/workspace/root".into(),
+            dirty: Some(false),
+            branch: None,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            fetch: FetchState::NotConfigured,
+            warnings: vec!["detached HEAD; remote fetch skipped".into()],
+            errors: Vec::new(),
+        };
+
+        assert!(!status_is_notable(&status));
     }
 }

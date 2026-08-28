@@ -2,13 +2,19 @@ use std::env;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use chrono::Local;
 use uniwatch::cli::{self, ParseOutcome};
 use uniwatch::git::nearest_repository;
-use uniwatch::output::{Palette, write_check, write_help, write_issues, write_list};
-use uniwatch::{CheckConfig, Options, RepositoryTree, WorkspaceCheck};
+use uniwatch::output::{CheckProgress, Palette, write_check, write_help, write_issues, write_list};
+use uniwatch::{CheckConfig, CheckEvent, Options, RepositoryTree, WorkspaceCheck};
+
+enum CheckMessage {
+    Progress(CheckEvent),
+    Done(WorkspaceCheck),
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -28,7 +34,9 @@ fn run() -> Result<bool, String> {
         }
         ParseOutcome::Run(options) => options,
     };
-    let palette = Palette::new(io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none());
+    let terminal = io::stdout().is_terminal();
+    let interactive = terminal && env::var_os("TERM").is_some_and(|term| term != "dumb");
+    let palette = Palette::new(terminal && env::var_os("NO_COLOR").is_none());
 
     if let Some(directory) = &options.edit {
         edit_issue(directory)?;
@@ -42,8 +50,12 @@ fn run() -> Result<bool, String> {
     }
     let mut failed = false;
     if options.check {
-        let report =
-            WorkspaceCheck::run(&tree, CheckConfig::new(options.force_fetch, fetch_ttl()?));
+        let config = CheckConfig::new(options.force_fetch, fetch_ttl()?);
+        let report = if interactive {
+            check_with_progress(&tree, config, palette)?
+        } else {
+            WorkspaceCheck::run(&tree, config)
+        };
         write_check(io::stdout(), &tree, &report, palette).map_err(|error| error.to_string())?;
         failed |= report.failed();
     }
@@ -52,6 +64,48 @@ fn run() -> Result<bool, String> {
             .map_err(|error| error.to_string())?;
     }
     Ok(failed)
+}
+
+fn check_with_progress(
+    tree: &RepositoryTree,
+    config: CheckConfig,
+    palette: Palette,
+) -> Result<WorkspaceCheck, String> {
+    let mut progress = CheckProgress::new(tree, palette);
+    let mut output = io::stdout().lock();
+    std::thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel();
+        scope.spawn(move || {
+            let report = WorkspaceCheck::run_with_progress(tree, config, |event| {
+                let _ = sender.send(CheckMessage::Progress(event));
+            });
+            let _ = sender.send(CheckMessage::Done(report));
+        });
+
+        let report = loop {
+            match receiver.recv_timeout(Duration::from_millis(80)) {
+                Ok(CheckMessage::Progress(event)) => {
+                    progress.update(event);
+                    progress
+                        .tick(&mut output)
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(CheckMessage::Done(report)) => break report,
+                Err(RecvTimeoutError::Timeout) => {
+                    progress
+                        .tick(&mut output)
+                        .map_err(|error| error.to_string())?;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err("workspace check stopped unexpectedly".into());
+                }
+            }
+        };
+        progress
+            .clear(&mut output)
+            .map_err(|error| error.to_string())?;
+        Ok(report)
+    })
 }
 
 fn fetch_ttl() -> Result<Duration, String> {

@@ -34,6 +34,19 @@ pub enum FetchState {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckEvent {
+    FetchStarted {
+        repository: usize,
+        remote: String,
+    },
+    FetchFinished {
+        repository: usize,
+        remote: String,
+        success: bool,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepositoryCheck {
     pub path: PathBuf,
     pub dirty: Option<bool>,
@@ -62,6 +75,14 @@ pub struct WorkspaceCheck {
 
 impl WorkspaceCheck {
     pub fn run(tree: &RepositoryTree, config: CheckConfig) -> Self {
+        Self::run_with_progress(tree, config, |_| {})
+    }
+
+    pub fn run_with_progress(
+        tree: &RepositoryTree,
+        config: CheckConfig,
+        progress: impl Fn(CheckEvent) + Sync,
+    ) -> Self {
         let started = Instant::now();
         let paths = tree
             .repositories
@@ -80,7 +101,8 @@ impl WorkspaceCheck {
                         let Some(path) = paths.get(index) else {
                             break;
                         };
-                        results.lock().unwrap()[index] = Some(check_repository(path, config));
+                        results.lock().unwrap()[index] =
+                            Some(check_repository(index, path, config, &progress));
                     }
                 });
             }
@@ -104,7 +126,12 @@ impl WorkspaceCheck {
     }
 }
 
-fn check_repository(path: &Path, config: CheckConfig) -> RepositoryCheck {
+fn check_repository(
+    index: usize,
+    path: &Path,
+    config: CheckConfig,
+    progress: &(impl Fn(CheckEvent) + Sync),
+) -> RepositoryCheck {
     let mut result = RepositoryCheck {
         path: path.to_owned(),
         dirty: None,
@@ -154,7 +181,7 @@ fn check_repository(path: &Path, config: CheckConfig) -> RepositoryCheck {
     result.fetch = if remote == "." {
         FetchState::Local
     } else {
-        refresh_remote(path, &remote, config, &mut result)
+        refresh_remote(index, path, &remote, config, &mut result, progress)
     };
 
     let merge = match git_optional(
@@ -221,10 +248,12 @@ fn check_repository(path: &Path, config: CheckConfig) -> RepositoryCheck {
 }
 
 fn refresh_remote(
+    index: usize,
     path: &Path,
     remote: &str,
     config: CheckConfig,
     result: &mut RepositoryCheck,
+    progress: &(impl Fn(CheckEvent) + Sync),
 ) -> FetchState {
     let marker = fetch_marker(path, remote)
         .map_err(|error| result.warnings.push(error))
@@ -240,9 +269,18 @@ fn refresh_remote(
         };
     }
 
+    progress(CheckEvent::FetchStarted {
+        repository: index,
+        remote: remote.into(),
+    });
     let output = match git(path, &["fetch", "--quiet", "--prune", "--", remote]) {
         Ok(output) => output,
         Err(message) => {
+            progress(CheckEvent::FetchFinished {
+                repository: index,
+                remote: remote.into(),
+                success: false,
+            });
             return FetchState::Failed {
                 remote: remote.into(),
                 message,
@@ -250,11 +288,21 @@ fn refresh_remote(
         }
     };
     if !output.status.success() {
+        progress(CheckEvent::FetchFinished {
+            repository: index,
+            remote: remote.into(),
+            success: false,
+        });
         return FetchState::Failed {
             remote: remote.into(),
             message: git_error(&format!("failed to fetch {remote}"), &output),
         };
     }
+    progress(CheckEvent::FetchFinished {
+        repository: index,
+        remote: remote.into(),
+        success: true,
+    });
     if let Some(marker) = marker
         && let Err(error) = fs::write(&marker, [])
     {
@@ -418,7 +466,10 @@ mod tests {
             fetch_ttl: Duration::from_secs(300),
             jobs: 2,
         };
-        let first = WorkspaceCheck::run(&tree, config);
+        let events = Mutex::new(Vec::new());
+        let first = WorkspaceCheck::run_with_progress(&tree, config, |event| {
+            events.lock().unwrap().push(event);
+        });
         let second = WorkspaceCheck::run(&tree, config);
 
         assert!(!first.failed());
@@ -435,6 +486,20 @@ mod tests {
             FetchState::Cached {
                 remote: "origin".into()
             }
+        );
+        assert_eq!(
+            events.into_inner().unwrap(),
+            [
+                CheckEvent::FetchStarted {
+                    repository: 0,
+                    remote: "origin".into()
+                },
+                CheckEvent::FetchFinished {
+                    repository: 0,
+                    remote: "origin".into(),
+                    success: true
+                }
+            ]
         );
     }
 
