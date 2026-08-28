@@ -49,6 +49,7 @@ impl IssueFile {
 
     pub fn parse(path: impl Into<PathBuf>, source: &str) -> Self {
         let path = path.into();
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
         let mut entries = Vec::new();
         let mut parse_errors = Vec::new();
         let mut current: Option<Issue> = None;
@@ -193,5 +194,13 @@ mod tests {
         assert_eq!(issues.entries.len(), 2);
         assert_eq!(issues.entries[0].content, ["kept"]);
         assert_eq!(issues.entries[1].content, ["also kept"]);
+    }
+
+    #[test]
+    fn accepts_utf8_bom_before_first_header() {
+        let issues = IssueFile::parse(".issue", "\u{feff}[PROB]\nvisible\n");
+
+        assert_eq!(issues.entries.len(), 1);
+        assert_eq!(issues.entries[0].content, ["visible"]);
     }
 }

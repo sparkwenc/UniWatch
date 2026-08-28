@@ -29,8 +29,9 @@ fn main() -> ExitCode {
 fn run() -> Result<bool, String> {
     let options = Options::parse();
     let terminal = io::stdout().is_terminal();
-    let interactive = terminal && env::var_os("TERM").is_some_and(|term| term != "dumb");
-    let palette = Palette::new(terminal && env::var_os("NO_COLOR").is_none());
+    let capable_terminal = env::var_os("TERM").is_some_and(|term| term != "dumb");
+    let interactive = terminal && capable_terminal;
+    let palette = Palette::new(terminal && capable_terminal && env::var_os("NO_COLOR").is_none());
 
     if let Some(directory) = &options.edit {
         edit_issue(directory)?;
@@ -44,7 +45,12 @@ fn run() -> Result<bool, String> {
     }
     let mut failed = false;
     if options.check {
-        let config = CheckConfig::new(options.force_fetch, fetch_ttl()?);
+        let ttl = if options.force_fetch {
+            Duration::ZERO
+        } else {
+            fetch_ttl()?
+        };
+        let config = CheckConfig::new(options.force_fetch, ttl);
         let report = if interactive {
             check_with_progress(&tree, config, palette)?
         } else {

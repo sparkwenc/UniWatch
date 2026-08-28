@@ -107,3 +107,17 @@ fn rejects_invalid_fetch_ttl() {
             .contains("WCH_FETCH_TTL must be an integer")
     );
 }
+
+#[test]
+fn forced_fetch_ignores_invalid_ttl() {
+    let temp = TempDir::new();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wch"))
+        .args(["-c", "-f"])
+        .current_dir(&temp.0)
+        .env("WCH_FETCH_TTL", "unused")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+}

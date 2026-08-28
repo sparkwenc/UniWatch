@@ -7,6 +7,7 @@ use clap::{ArgGroup, Parser};
     name = "wch",
     about = "Watch nested Git workspaces",
     disable_version_flag = true,
+    args_override_self = true,
     group(ArgGroup::new("action").required(true).multiple(true).args(["list", "check", "issues", "edit"]))
 )]
 pub struct Options {
@@ -66,5 +67,14 @@ mod tests {
         assert!(Options::try_parse_from(["wch", "-f"]).is_err());
         assert!(Options::try_parse_from(["wch", "-e"]).is_err());
         assert!(Options::try_parse_from(["wch", "-l", "extra"]).is_err());
+    }
+
+    #[test]
+    fn repeated_options_keep_the_last_value() {
+        let options =
+            Options::try_parse_from(["wch", "-ll", "-e", "first", "-e", "second"]).unwrap();
+
+        assert!(options.list);
+        assert_eq!(options.edit, Some("second".into()));
     }
 }
