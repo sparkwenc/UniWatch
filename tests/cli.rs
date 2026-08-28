@@ -69,3 +69,40 @@ fn edits_an_issue_in_any_repository() {
 
     assert!(status.success());
 }
+
+#[test]
+fn checks_a_repository_without_a_remote() {
+    let temp = TempDir::new();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wch"))
+        .args(["-c", "-f"])
+        .current_dir(&temp.0)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Workspace status"));
+    assert!(stdout.contains("no remote"));
+    assert!(stdout.contains("Checked 1 repositories"));
+}
+
+#[test]
+fn rejects_invalid_fetch_ttl() {
+    let temp = TempDir::new();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wch"))
+        .arg("-c")
+        .current_dir(&temp.0)
+        .env("WCH_FETCH_TTL", "soon")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("WCH_FETCH_TTL must be an integer")
+    );
+}

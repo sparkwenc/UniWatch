@@ -2,12 +2,13 @@ use std::env;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 use chrono::Local;
 use uniwatch::cli::{self, ParseOutcome};
 use uniwatch::git::nearest_repository;
-use uniwatch::output::{Palette, write_help, write_issues, write_list};
-use uniwatch::{Options, RepositoryTree};
+use uniwatch::output::{Palette, write_check, write_help, write_issues, write_list};
+use uniwatch::{CheckConfig, Options, RepositoryTree, WorkspaceCheck};
 
 fn main() -> ExitCode {
     match run() {
@@ -39,15 +40,30 @@ fn run() -> Result<bool, String> {
     if options.list {
         write_list(io::stdout(), &tree, palette).map_err(|error| error.to_string())?;
     }
-    if options.check {
-        return Err("workspace checks are not available yet".into());
-    }
     let mut failed = false;
+    if options.check {
+        let report =
+            WorkspaceCheck::run(&tree, CheckConfig::new(options.force_fetch, fetch_ttl()?));
+        write_check(io::stdout(), &tree, &report, palette).map_err(|error| error.to_string())?;
+        failed |= report.failed();
+    }
     if options.issues {
         failed |= write_issues(io::stdout(), &tree, palette, Local::now())
             .map_err(|error| error.to_string())?;
     }
     Ok(failed)
+}
+
+fn fetch_ttl() -> Result<Duration, String> {
+    let Some(value) = env::var_os("WCH_FETCH_TTL") else {
+        return Ok(Duration::from_secs(300));
+    };
+    let seconds = value
+        .to_str()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| *seconds <= 99_999_999)
+        .ok_or_else(|| "WCH_FETCH_TTL must be an integer from 0 to 99999999".to_owned())?;
+    Ok(Duration::from_secs(seconds))
 }
 
 fn discover(options: &Options) -> Result<Option<RepositoryTree>, String> {

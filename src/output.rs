@@ -3,7 +3,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Datelike, Local, LocalResult, NaiveDate, TimeZone};
 
-use crate::{Issue, IssueKind, RepositoryTree};
+use crate::{FetchState, Issue, IssueKind, RepositoryTree, WorkspaceCheck};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Palette {
@@ -144,6 +144,129 @@ pub fn write_issues(
     Ok(had_errors)
 }
 
+pub fn write_check(
+    mut output: impl Write,
+    tree: &RepositoryTree,
+    report: &WorkspaceCheck,
+    palette: Palette,
+) -> io::Result<()> {
+    writeln!(
+        output,
+        "{}Workspace status{} {}({} repositories, {} workers){}\n",
+        palette.code("\x1b[36m"),
+        palette.reset(),
+        palette.code("\x1b[90m"),
+        report.repositories.len(),
+        report.workers,
+        palette.reset()
+    )?;
+
+    for (repository, status) in tree.repositories.iter().zip(&report.repositories) {
+        let indent = "   ".repeat(repository.depth);
+        let notable = status.failed()
+            || status.dirty == Some(true)
+            || status.ahead > 0
+            || status.behind > 0
+            || !status.warnings.is_empty();
+        let (symbol, color) = if status.failed() {
+            ('\u{2717}', "\x1b[31m")
+        } else if notable {
+            ('\u{26a0}', "\x1b[33m")
+        } else {
+            ('\u{2713}', "\x1b[32m")
+        };
+        let mut details = Vec::new();
+        details.push(match status.dirty {
+            Some(true) => "dirty".into(),
+            Some(false) => "clean".into(),
+            None => "status unavailable".into(),
+        });
+        if let Some(branch) = &status.branch {
+            details.push(match &status.upstream {
+                Some(upstream) => format!("{branch} -> {upstream}"),
+                None => branch.clone(),
+            });
+        } else {
+            details.push("detached HEAD".into());
+        }
+        if status.ahead == 0 && status.behind == 0 && status.upstream.is_some() {
+            details.push("up to date".into());
+        } else {
+            if status.ahead > 0 {
+                details.push(format!("{} ahead", status.ahead));
+            }
+            if status.behind > 0 {
+                details.push(format!("{} behind", status.behind));
+            }
+        }
+        match &status.fetch {
+            FetchState::NotConfigured => details.push("no remote".into()),
+            FetchState::Local => details.push("local upstream".into()),
+            FetchState::Cached { remote } => details.push(format!("cached {remote}")),
+            FetchState::Fetched { remote } => details.push(format!("fetched {remote}")),
+            FetchState::Failed { remote, .. } => details.push(format!("fetch {remote} failed")),
+        }
+        writeln!(
+            output,
+            "{indent}{}{symbol}{} {}{}{}  {}",
+            palette.code(color),
+            palette.reset(),
+            palette.code("\x1b[35m"),
+            display_path(tree, &repository.relative_path),
+            palette.reset(),
+            details.join(" | ")
+        )?;
+        for warning in &status.warnings {
+            writeln!(
+                output,
+                "{indent}  {}! {warning}{}",
+                palette.code("\x1b[33m"),
+                palette.reset()
+            )?;
+        }
+        if let FetchState::Failed { message, .. } = &status.fetch {
+            writeln!(
+                output,
+                "{indent}  {}! {message}{}",
+                palette.code("\x1b[31m"),
+                palette.reset()
+            )?;
+        }
+        for error in &status.errors {
+            writeln!(
+                output,
+                "{indent}  {}! {error}{}",
+                palette.code("\x1b[31m"),
+                palette.reset()
+            )?;
+        }
+    }
+    for module in &tree.missing {
+        writeln!(
+            output,
+            "{}{}\u{2717}{} {}{}{}  not initialized",
+            "   ".repeat(module.depth),
+            palette.code("\x1b[31m"),
+            palette.reset(),
+            palette.code("\x1b[35m"),
+            display_path(tree, &module.relative_path),
+            palette.reset()
+        )?;
+    }
+    writeln!(
+        output,
+        "\n{}Checked {} repositories in {:.1} ms{}\n",
+        palette.code(if report.failed() {
+            "\x1b[31m"
+        } else {
+            "\x1b[32m"
+        }),
+        report.repositories.len(),
+        report.elapsed.as_secs_f64() * 1_000.0,
+        palette.reset()
+    )
+}
+
 fn write_issue(
     output: &mut impl Write,
     issue: &Issue,
@@ -270,5 +393,49 @@ mod tests {
         assert!(!had_errors);
         assert!(output.contains("\u{1f4c2} root"));
         assert!(output.contains("? broken"));
+    }
+
+    #[test]
+    fn writes_compact_workspace_status() {
+        let tree = tree();
+        let report = WorkspaceCheck {
+            repositories: vec![
+                crate::RepositoryCheck {
+                    path: tree.repositories[0].path.clone(),
+                    dirty: Some(false),
+                    branch: Some("main".into()),
+                    upstream: Some("origin/main".into()),
+                    ahead: 0,
+                    behind: 0,
+                    fetch: FetchState::Fetched {
+                        remote: "origin".into(),
+                    },
+                    warnings: Vec::new(),
+                    errors: Vec::new(),
+                },
+                crate::RepositoryCheck {
+                    path: tree.repositories[1].path.clone(),
+                    dirty: Some(true),
+                    branch: None,
+                    upstream: None,
+                    ahead: 0,
+                    behind: 0,
+                    fetch: FetchState::NotConfigured,
+                    warnings: vec!["detached HEAD; remote fetch skipped".into()],
+                    errors: Vec::new(),
+                },
+            ],
+            workers: 2,
+            elapsed: std::time::Duration::from_millis(12),
+            missing_submodules: 1,
+        };
+        let mut output = Vec::new();
+
+        write_check(&mut output, &tree, &report, Palette::default()).unwrap();
+        let output = String::from_utf8(output).unwrap();
+
+        assert!(output.contains("root  clean | main -> origin/main | up to date | fetched origin"));
+        assert!(output.contains("modules/child  dirty | detached HEAD | no remote"));
+        assert!(output.contains("modules/missing  not initialized"));
     }
 }
