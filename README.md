@@ -1,14 +1,6 @@
 # UniWatch
 
-`wch` inspects a Git repository and all initialized submodules below it. It works from any directory inside any Git repository; no `Core` path or repository-name allowlist is required.
-
-## Build
-
-```sh
-cargo build --release
-```
-
-The executable is written to `target/release/wch`.
+`wch` is a simple tool for inspecting a Git repository and all its submodules recursively.
 
 ## Usage
 
@@ -46,19 +38,3 @@ A task due at the end of the given local date.
 ```
 
 Timed tasks are shown first in deadline order. Malformed `TODO` or `PROB` headers are reported and make `-i` return a non-zero status.
-
-## Test And Profile
-
-```sh
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo bench --bench workspace
-```
-
-The benchmark creates real nested Git repositories and measures both recursive discovery and the no-network parallel check. Tune its fixture without editing code:
-
-```sh
-WCH_BENCH_REPOS=32 WCH_BENCH_ITERS=50 cargo bench --bench workspace
-```
-
-The bench profile retains line-table symbols. On macOS, profile it with `cargo instruments --bench workspace --template time`; on Linux, use `cargo flamegraph --bench workspace`.
