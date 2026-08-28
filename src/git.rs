@@ -164,6 +164,15 @@ fn submodule_paths(repository: &Path) -> Result<Vec<String>, DiscoveryError> {
             });
         }
     }
+    let content = fs::read(&modules).map_err(|error| DiscoveryError::Io {
+        path: modules.clone(),
+        message: error.to_string(),
+    })?;
+    if let Ok(content) = std::str::from_utf8(&content)
+        && let Some(paths) = simple_submodule_paths(content)
+    {
+        return Ok(paths);
+    }
 
     let output = git_command(repository)
         .args([
@@ -210,6 +219,53 @@ fn submodule_paths(repository: &Path) -> Result<Vec<String>, DiscoveryError> {
         .collect::<Result<Vec<_>, _>>()?;
     paths.sort();
     Ok(paths)
+}
+
+fn simple_submodule_paths(content: &str) -> Option<Vec<String>> {
+    if content.contains('\0') {
+        return None;
+    }
+    let mut in_submodule = false;
+    let mut paths = Vec::new();
+    for line in content.lines() {
+        let line = line.trim_matches([' ', '\t', '\r']);
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.starts_with('[') {
+            let section = line
+                .strip_prefix('[')?
+                .strip_suffix(']')?
+                .trim_matches([' ', '\t', '\r']);
+            let (name, subsection) = section.split_once([' ', '\t', '\r'])?;
+            let subsection = subsection.trim_start_matches([' ', '\t', '\r']);
+            in_submodule = name.eq_ignore_ascii_case("submodule")
+                && subsection.len() >= 2
+                && subsection.starts_with('"')
+                && subsection.ends_with('"')
+                && !subsection[1..subsection.len() - 1].contains(['"', '\\', '#', ';']);
+            if !in_submodule {
+                return None;
+            }
+            continue;
+        }
+        let (key, value) = line.split_once('=')?;
+        let key = key.trim_matches([' ', '\t', '\r']);
+        let value = value.trim_matches([' ', '\t', '\r']);
+        if !key.starts_with(|character: char| character.is_ascii_alphabetic())
+            || !key
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+            || value.contains(['"', '\\', '#', ';'])
+        {
+            return None;
+        }
+        if in_submodule && key.eq_ignore_ascii_case("path") {
+            paths.push(value.to_owned());
+        }
+    }
+    paths.sort();
+    Some(paths)
 }
 
 pub(crate) fn git_command(repository: &Path) -> Command {
@@ -427,6 +483,40 @@ mod tests {
     }
 
     #[test]
+    fn parses_generated_gitmodules_without_git() {
+        let content = "[submodule \"one\"]\n\tpath = modules/one\n\turl = ../one.git\n";
+
+        assert_eq!(
+            simple_submodule_paths(content),
+            Some(vec!["modules/one".into()])
+        );
+        assert_eq!(
+            simple_submodule_paths("[submodule \"one\"]\npath = \"modules/one\"\n"),
+            None
+        );
+        assert_eq!(
+            simple_submodule_paths("[submodule \"one\"]\npath = \u{a0}modules/one\u{a0}\n"),
+            Some(vec!["\u{a0}modules/one\u{a0}".into()])
+        );
+        assert_eq!(
+            simple_submodule_paths("[submodule \"one\"]\npath = \rmodules/one\n"),
+            Some(vec!["modules/one".into()])
+        );
+        assert_eq!(
+            simple_submodule_paths("[submodule \"one\" junk\"]\npath = modules/one\n"),
+            None
+        );
+        assert_eq!(
+            simple_submodule_paths("[submodule \"one\"]\nbad key = ignored\n"),
+            None
+        );
+        assert_eq!(
+            simple_submodule_paths("[submodule \"one\"]\npath = modules/one\0ignored\n"),
+            None
+        );
+    }
+
+    #[test]
     fn discovers_nested_and_missing_submodules_with_issues() {
         let temp = TempDir::new();
         let root = temp.init("root");
@@ -580,6 +670,17 @@ mod tests {
 
         assert_eq!(tree.repositories.len(), 1);
         assert!(tree.missing.is_empty());
+    }
+
+    #[test]
+    fn falls_back_to_git_for_non_utf8_gitmodules() {
+        let temp = TempDir::new();
+        let root = temp.init("root");
+        let mut content = b"[submodule \"child\"]\n\tpath = child\n# ".to_vec();
+        content.push(0xff);
+        fs::write(root.join(".gitmodules"), content).unwrap();
+
+        assert_eq!(submodule_paths(&root).unwrap(), ["child"]);
     }
 
     #[test]
