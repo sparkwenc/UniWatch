@@ -135,11 +135,10 @@ fn edit_issue(directory: &Path) -> Result<(), String> {
         return Err(format!("{} is not a directory", directory.display()));
     }
     let repository = nearest_repository(directory).map_err(|error| error.to_string())?;
-    let editor = env::var("VISUAL")
+    let editor = env::var("EDITOR")
         .ok()
         .filter(|value| !value.is_empty())
-        .or_else(|| env::var("EDITOR").ok().filter(|value| !value.is_empty()))
-        .unwrap_or_else(|| "nvim".into());
+        .ok_or_else(|| "EDITOR is not set".to_owned())?;
     let command = shell_words::split(&editor)
         .map_err(|error| format!("unable to parse editor command: {error}"))?;
     let (program, arguments) = command

@@ -62,12 +62,31 @@ fn edits_an_issue_in_any_repository() {
     let status = Command::new(env!("CARGO_BIN_EXE_wch"))
         .args(["-e", temp.0.to_str().unwrap()])
         .current_dir(std::env::temp_dir())
-        .env_remove("VISUAL")
+        .env("VISUAL", "false")
         .env("EDITOR", "test -f")
         .status()
         .unwrap();
 
     assert!(status.success());
+}
+
+#[test]
+fn editing_requires_editor() {
+    let temp = TempDir::new();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wch"))
+        .args(["-e", temp.0.to_str().unwrap()])
+        .current_dir(std::env::temp_dir())
+        .env_remove("EDITOR")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("EDITOR is not set")
+    );
 }
 
 #[test]

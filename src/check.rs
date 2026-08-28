@@ -215,7 +215,16 @@ struct RepositoryStatus {
 }
 
 fn repository_status(path: &Path) -> Result<RepositoryStatus, String> {
-    let output = git(path, &["status", "--porcelain=v2", "--branch", "-z"])?;
+    let output = git(
+        path,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=normal",
+        ],
+    )?;
     if !output.status.success() {
         return Err(git_error("unable to read working tree", &output));
     }
@@ -476,6 +485,7 @@ mod tests {
         temp.git("root", &["add", "file"]);
         temp.git("root", &["commit", "--quiet", "-m", "initial"]);
         temp.git("root", &["push", "--quiet", "-u", "origin", "main"]);
+        temp.git("root", &["config", "status.showUntrackedFiles", "no"]);
         temp.git("", &["clone", "--quiet", "remote.git", "peer"]);
         temp.git("peer", &["config", "user.name", "UniWatch Test"]);
         temp.git("peer", &["config", "user.email", "test@example.com"]);
