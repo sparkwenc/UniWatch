@@ -16,11 +16,8 @@ Options:
   -h, --help  Print help
 ```
 
-Options can be combined. Actions run in `-e`, `-l`, `-c`, `-i` order, matching the original command. `-e` may target any directory inside any Git repository and uses `$VISUAL`, `$EDITOR`, or `nvim`.
+`wch` finds the nearest parent Git repository, recursively reads each `.gitmodules`, and builds one in-memory tree, `wch -c` checks every repository with a bounded worker pool. Uninitialized submodules remain visible in `-l` and make `-c` return a non-zero status.
 
-`wch` finds the nearest parent Git repository, recursively reads each `.gitmodules`, and builds one in-memory tree. Uninitialized submodules remain visible in `-l` and make `-c` return a non-zero status.
-
-`wch -c` checks every repository with a bounded worker pool. Repositories whose current branch has a configured remote are fetched in parallel, then compared with their upstream. Fetches are cached for 300 seconds; set `WCH_FETCH_TTL=0` or pass `-f` to refresh every time. Set `NO_COLOR` to disable ANSI colors.
 
 ## Issue Format
 
