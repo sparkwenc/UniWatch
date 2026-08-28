@@ -1,6 +1,2 @@
-
 .*
-!.gitignore
-!.github/
-!.github/**
 target/
