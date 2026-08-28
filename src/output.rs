@@ -4,7 +4,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Datelike, Local, LocalResult, NaiveDate, TimeZone};
 
-use crate::{CheckEvent, FetchState, Issue, IssueKind, RepositoryTree, WorkspaceCheck};
+use crate::{CheckEvent, Issue, IssueKind, RepositoryTree, WorkspaceCheck};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Palette {
@@ -69,7 +69,6 @@ impl CheckProgress {
             CheckEvent::FetchFinished {
                 repository,
                 success,
-                ..
             } => {
                 self.active.remove(&repository);
                 self.completed += 1;
@@ -311,14 +310,6 @@ pub fn write_check(
                 palette.reset()
             )?;
         }
-        if let FetchState::Failed { message, .. } = &status.fetch {
-            writeln!(
-                output,
-                "{indent}\u{26a0}\u{fe0f} {}{message}{}",
-                palette.code("\x1b[31m"),
-                palette.reset()
-            )?;
-        }
         for error in &status.errors {
             writeln!(
                 output,
@@ -351,7 +342,7 @@ pub fn write_check(
     let refreshed = report
         .repositories
         .iter()
-        .filter(|status| matches!(status.fetch, FetchState::Fetched { .. }))
+        .filter(|status| status.refreshed)
         .count();
     let refresh_summary = if refreshed == 0 {
         String::new()
@@ -513,7 +504,6 @@ mod tests {
                     path: "/workspace/root".into(),
                     git_dir: "/workspace/root/.git".into(),
                     relative_path: PathBuf::new(),
-                    parent: None,
                     depth: 0,
                     issues: IssueFile::parse("/workspace/root/.issue", "[PROB]\nbroken\n"),
                 },
@@ -521,15 +511,12 @@ mod tests {
                     path: "/workspace/root/modules/child".into(),
                     git_dir: "/workspace/root/.git/modules/child".into(),
                     relative_path: "modules/child".into(),
-                    parent: Some(0),
                     depth: 1,
                     issues: IssueFile::default(),
                 },
             ],
             missing: vec![MissingSubmodule {
-                path: "/workspace/root/modules/missing".into(),
                 relative_path: "modules/missing".into(),
-                parent: 0,
                 depth: 1,
             }],
         }
@@ -565,31 +552,26 @@ mod tests {
         let report = WorkspaceCheck {
             repositories: vec![
                 crate::RepositoryCheck {
-                    path: tree.repositories[0].path.clone(),
                     dirty: Some(false),
                     branch: Some("main".into()),
                     upstream: Some("origin/main".into()),
                     ahead: 0,
                     behind: 0,
-                    fetch: FetchState::Fetched {
-                        remote: "origin".into(),
-                    },
+                    refreshed: true,
                     warnings: Vec::new(),
                     errors: Vec::new(),
                 },
                 crate::RepositoryCheck {
-                    path: tree.repositories[1].path.clone(),
                     dirty: Some(true),
                     branch: None,
                     upstream: None,
                     ahead: 0,
                     behind: 0,
-                    fetch: FetchState::NotConfigured,
+                    refreshed: false,
                     warnings: vec!["detached HEAD; remote fetch skipped".into()],
                     errors: Vec::new(),
                 },
             ],
-            workers: 2,
             elapsed: std::time::Duration::from_millis(12),
             missing_submodules: 1,
         };
@@ -622,13 +604,11 @@ mod tests {
         progress.tick(&mut output).unwrap();
         progress.update(CheckEvent::FetchFinished {
             repository: 0,
-            remote: "origin".into(),
             success: true,
         });
         progress.tick(&mut output).unwrap();
         progress.update(CheckEvent::FetchFinished {
             repository: 1,
-            remote: "upstream".into(),
             success: true,
         });
         progress.tick(&mut output).unwrap();
@@ -650,13 +630,12 @@ mod tests {
     #[test]
     fn clean_detached_head_is_not_reported_as_an_issue() {
         let status = crate::RepositoryCheck {
-            path: "/workspace/root".into(),
             dirty: Some(false),
             branch: None,
             upstream: None,
             ahead: 0,
             behind: 0,
-            fetch: FetchState::NotConfigured,
+            refreshed: false,
             warnings: vec!["detached HEAD; remote fetch skipped".into()],
             errors: Vec::new(),
         };

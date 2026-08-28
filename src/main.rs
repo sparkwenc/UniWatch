@@ -9,7 +9,7 @@ use chrono::Local;
 use clap::Parser;
 use uniwatch::git::nearest_repository;
 use uniwatch::output::{CheckProgress, Palette, write_check, write_issues, write_list};
-use uniwatch::{CheckConfig, CheckEvent, Options, RepositoryTree, WorkspaceCheck};
+use uniwatch::{CheckEvent, Options, RepositoryTree, WorkspaceCheck};
 
 enum CheckMessage {
     Progress(CheckEvent),
@@ -50,11 +50,10 @@ fn run() -> Result<bool, String> {
         } else {
             fetch_ttl()?
         };
-        let config = CheckConfig::new(options.force_fetch, ttl);
         let report = if interactive {
-            check_with_progress(&tree, config, palette)?
+            check_with_progress(&tree, ttl, palette)?
         } else {
-            WorkspaceCheck::run(&tree, config)
+            WorkspaceCheck::run(&tree, ttl)
         };
         write_check(io::stdout(), &tree, &report, palette).map_err(|error| error.to_string())?;
         failed |= report.failed();
@@ -68,7 +67,7 @@ fn run() -> Result<bool, String> {
 
 fn check_with_progress(
     tree: &RepositoryTree,
-    config: CheckConfig,
+    fetch_ttl: Duration,
     palette: Palette,
 ) -> Result<WorkspaceCheck, String> {
     let mut progress = CheckProgress::new(tree, palette);
@@ -76,7 +75,7 @@ fn check_with_progress(
     std::thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
         scope.spawn(move || {
-            let report = WorkspaceCheck::run_with_progress(tree, config, |event| {
+            let report = WorkspaceCheck::run_with_progress(tree, fetch_ttl, |event| {
                 let _ = sender.send(CheckMessage::Progress(event));
             });
             let _ = sender.send(CheckMessage::Done(report));

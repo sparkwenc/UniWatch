@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
-use uniwatch::{CheckConfig, RepositoryTree, WorkspaceCheck};
+use uniwatch::{RepositoryTree, WorkspaceCheck};
 
 struct Fixture {
     base: PathBuf,
@@ -73,10 +73,7 @@ fn main() {
         black_box(RepositoryTree::discover(black_box(fixture.root())).unwrap());
     });
     let check = measure(iterations, || {
-        black_box(WorkspaceCheck::run(
-            black_box(&tree),
-            CheckConfig::new(false, Duration::ZERO),
-        ));
+        black_box(WorkspaceCheck::run(black_box(&tree), Duration::ZERO));
     });
 
     println!("workspace fixture: {repositories} repositories, {iterations} iterations");

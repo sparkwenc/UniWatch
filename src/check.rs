@@ -8,85 +8,52 @@ use std::time::{Duration, Instant};
 use crate::git::git_command;
 use crate::{RepositoryNode, RepositoryTree};
 
-#[derive(Clone, Copy, Debug)]
-pub struct CheckConfig {
-    pub force_fetch: bool,
-    pub fetch_ttl: Duration,
-    pub jobs: usize,
-}
-
-impl CheckConfig {
-    pub fn new(force_fetch: bool, fetch_ttl: Duration) -> Self {
-        Self {
-            force_fetch,
-            fetch_ttl,
-            jobs: std::thread::available_parallelism().map_or(1, usize::from),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FetchState {
-    NotConfigured,
-    Local,
-    Cached { remote: String },
-    Fetched { remote: String },
-    Failed { remote: String, message: String },
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckEvent {
-    FetchStarted {
-        repository: usize,
-        remote: String,
-    },
-    FetchFinished {
-        repository: usize,
-        remote: String,
-        success: bool,
-    },
+    FetchStarted { repository: usize, remote: String },
+    FetchFinished { repository: usize, success: bool },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepositoryCheck {
-    pub path: PathBuf,
     pub dirty: Option<bool>,
     pub branch: Option<String>,
     pub upstream: Option<String>,
     pub ahead: u64,
     pub behind: u64,
-    pub fetch: FetchState,
+    pub refreshed: bool,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
 }
 
 impl RepositoryCheck {
     pub fn failed(&self) -> bool {
-        !self.errors.is_empty() || matches!(self.fetch, FetchState::Failed { .. })
+        !self.errors.is_empty()
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct WorkspaceCheck {
     pub repositories: Vec<RepositoryCheck>,
-    pub workers: usize,
     pub elapsed: Duration,
     pub missing_submodules: usize,
 }
 
 impl WorkspaceCheck {
-    pub fn run(tree: &RepositoryTree, config: CheckConfig) -> Self {
-        Self::run_with_progress(tree, config, |_| {})
+    pub fn run(tree: &RepositoryTree, fetch_ttl: Duration) -> Self {
+        Self::run_with_progress(tree, fetch_ttl, |_| {})
     }
 
     pub fn run_with_progress(
         tree: &RepositoryTree,
-        config: CheckConfig,
+        fetch_ttl: Duration,
         progress: impl Fn(CheckEvent) + Sync,
     ) -> Self {
         let started = Instant::now();
         let repositories = &tree.repositories;
-        let workers = config.jobs.max(1).min(repositories.len().max(1));
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(repositories.len().max(1));
         let next = AtomicUsize::new(0);
         let results = Mutex::new(vec![None; repositories.len()]);
 
@@ -99,7 +66,7 @@ impl WorkspaceCheck {
                             break;
                         };
                         results.lock().unwrap()[index] =
-                            Some(check_repository(index, repository, config, &progress));
+                            Some(check_repository(index, repository, fetch_ttl, &progress));
                     }
                 });
             }
@@ -112,7 +79,6 @@ impl WorkspaceCheck {
                 .into_iter()
                 .map(Option::unwrap)
                 .collect(),
-            workers,
             elapsed: started.elapsed(),
             missing_submodules: tree.missing.len(),
         }
@@ -126,18 +92,17 @@ impl WorkspaceCheck {
 fn check_repository(
     index: usize,
     repository: &RepositoryNode,
-    config: CheckConfig,
+    fetch_ttl: Duration,
     progress: &(impl Fn(CheckEvent) + Sync),
 ) -> RepositoryCheck {
     let path = &repository.path;
     let mut result = RepositoryCheck {
-        path: path.to_owned(),
         dirty: None,
         branch: None,
         upstream: None,
         ahead: 0,
         behind: 0,
-        fetch: FetchState::NotConfigured,
+        refreshed: false,
         warnings: Vec::new(),
         errors: Vec::new(),
     };
@@ -165,21 +130,19 @@ fn check_repository(
             return result;
         }
     };
-    result.fetch = if tracking.remote == "." {
-        FetchState::Local
-    } else {
-        refresh_remote(
+    if tracking.remote != "." {
+        result.refreshed = refresh_remote(
             index,
             path,
             &repository.git_dir,
             &tracking,
-            config,
+            fetch_ttl,
             &mut result,
             progress,
-        )
-    };
+        );
+    }
 
-    if matches!(result.fetch, FetchState::Fetched { .. }) {
+    if result.refreshed {
         match repository_status(path) {
             Ok(refreshed) => {
                 status = refreshed;
@@ -329,64 +292,42 @@ fn refresh_remote(
     path: &Path,
     git_dir: &Path,
     tracking: &TrackingConfig,
-    config: CheckConfig,
+    fetch_ttl: Duration,
     result: &mut RepositoryCheck,
     progress: &(impl Fn(CheckEvent) + Sync),
-) -> FetchState {
+) -> bool {
     let remote = &tracking.remote;
     let marker = fetch_marker(git_dir, remote, &tracking.signature);
-    if !config.force_fetch
-        && !config.fetch_ttl.is_zero()
-        && marker_is_fresh(&marker, config.fetch_ttl)
-    {
-        return FetchState::Cached {
-            remote: remote.into(),
-        };
+    if !fetch_ttl.is_zero() && marker_is_fresh(&marker, fetch_ttl) {
+        return false;
     }
 
     progress(CheckEvent::FetchStarted {
         repository: index,
         remote: remote.into(),
     });
-    let output = match git(path, &["fetch", "--quiet", "--prune", "--", remote]) {
-        Ok(output) => output,
-        Err(message) => {
-            progress(CheckEvent::FetchFinished {
-                repository: index,
-                remote: remote.into(),
-                success: false,
-            });
-            return FetchState::Failed {
-                remote: remote.into(),
-                message,
-            };
+    let fetched = git(path, &["fetch", "--quiet", "--prune", "--", remote]).and_then(|output| {
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(git_error(&format!("failed to fetch {remote}"), &output))
         }
-    };
-    if !output.status.success() {
-        progress(CheckEvent::FetchFinished {
-            repository: index,
-            remote: remote.into(),
-            success: false,
-        });
-        return FetchState::Failed {
-            remote: remote.into(),
-            message: git_error(&format!("failed to fetch {remote}"), &output),
-        };
-    }
+    });
     progress(CheckEvent::FetchFinished {
         repository: index,
-        remote: remote.into(),
-        success: true,
+        success: fetched.is_ok(),
     });
+    if let Err(message) = fetched {
+        result.errors.push(message);
+        return false;
+    }
     if let Err(error) = fs::write(&marker, []) {
         result.errors.push(format!(
             "fetched {remote}, but unable to update {}: {error}",
             marker.display()
         ));
     }
-    FetchState::Fetched {
-        remote: remote.into(),
-    }
+    true
 }
 
 fn fetch_marker(git_dir: &Path, remote: &str, signature: &[u8]) -> PathBuf {
@@ -495,32 +436,17 @@ mod tests {
         fs::write(temp.0.join("root/untracked"), "dirty\n").unwrap();
 
         let tree = RepositoryTree::discover(&temp.0.join("root")).unwrap();
-        let config = CheckConfig {
-            force_fetch: false,
-            fetch_ttl: Duration::from_secs(300),
-            jobs: 2,
-        };
         let events = Mutex::new(Vec::new());
-        let first = WorkspaceCheck::run_with_progress(&tree, config, |event| {
-            events.lock().unwrap().push(event);
+        let first = WorkspaceCheck::run_with_progress(&tree, Duration::from_secs(300), |event| {
+            events.lock().unwrap().push(event)
         });
-        let second = WorkspaceCheck::run(&tree, config);
+        let second = WorkspaceCheck::run(&tree, Duration::from_secs(300));
 
         assert!(!first.failed());
         assert_eq!(first.repositories[0].dirty, Some(true));
         assert_eq!(first.repositories[0].behind, 1);
-        assert_eq!(
-            first.repositories[0].fetch,
-            FetchState::Fetched {
-                remote: "origin".into()
-            }
-        );
-        assert_eq!(
-            second.repositories[0].fetch,
-            FetchState::Cached {
-                remote: "origin".into()
-            }
-        );
+        assert!(first.repositories[0].refreshed);
+        assert!(!second.repositories[0].refreshed);
         assert_eq!(
             events.into_inner().unwrap(),
             [
@@ -530,7 +456,6 @@ mod tests {
                 },
                 CheckEvent::FetchFinished {
                     repository: 0,
-                    remote: "origin".into(),
                     success: true
                 }
             ]
@@ -551,23 +476,15 @@ mod tests {
         .unwrap();
 
         let tree = RepositoryTree::discover(&temp.0.join("root")).unwrap();
-        let report = WorkspaceCheck::run(
-            &tree,
-            CheckConfig {
-                force_fetch: false,
-                fetch_ttl: Duration::ZERO,
-                jobs: 2,
-            },
-        );
+        let report = WorkspaceCheck::run(&tree, Duration::ZERO);
 
         assert!(!report.failed());
-        assert_eq!(report.workers, 2);
         assert_eq!(report.repositories.len(), 2);
         assert!(
             report
                 .repositories
                 .iter()
-                .all(|repository| repository.fetch == FetchState::NotConfigured)
+                .all(|repository| !repository.refreshed)
         );
     }
 
@@ -595,14 +512,7 @@ mod tests {
         temp.git("root", &["config", "branch.main.merge", "refs/heads/main"]);
 
         let tree = RepositoryTree::discover(&temp.0.join("root")).unwrap();
-        let report = WorkspaceCheck::run(
-            &tree,
-            CheckConfig {
-                force_fetch: true,
-                fetch_ttl: Duration::ZERO,
-                jobs: 1,
-            },
-        );
+        let report = WorkspaceCheck::run(&tree, Duration::ZERO);
 
         assert!(report.failed());
         assert!(

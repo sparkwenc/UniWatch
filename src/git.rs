@@ -18,16 +18,13 @@ pub struct RepositoryNode {
     pub path: PathBuf,
     pub git_dir: PathBuf,
     pub relative_path: PathBuf,
-    pub parent: Option<usize>,
     pub depth: usize,
     pub issues: IssueFile,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MissingSubmodule {
-    pub path: PathBuf,
     pub relative_path: PathBuf,
-    pub parent: usize,
     pub depth: usize,
 }
 
@@ -86,7 +83,7 @@ impl RepositoryTree {
             missing: Vec::new(),
         };
         let mut seen = HashSet::new();
-        discover_repository(&root, git_dir, None, 0, &mut tree, &mut seen)?;
+        discover_repository(&root, git_dir, 0, &mut tree, &mut seen)?;
         Ok(tree)
     }
 }
@@ -108,7 +105,6 @@ fn nearest_repository_location(start: &Path) -> Result<(PathBuf, PathBuf), Disco
 fn discover_repository(
     path: &Path,
     git_dir: PathBuf,
-    parent: Option<usize>,
     depth: usize,
     tree: &mut RepositoryTree,
     seen: &mut HashSet<PathBuf>,
@@ -118,13 +114,11 @@ fn discover_repository(
         return Ok(());
     }
 
-    let index = tree.repositories.len();
     tree.repositories.push(RepositoryNode {
         relative_path: path.strip_prefix(&tree.root).unwrap_or(&path).to_owned(),
         issues: IssueFile::load(issue_path(&path)),
         path: path.clone(),
         git_dir,
-        parent,
         depth,
     });
 
@@ -135,15 +129,13 @@ fn discover_repository(
                 path: relative,
             });
         }
-        let child = tree.repositories[index].path.join(&relative);
+        let child = path.join(&relative);
         match submodule_location(&path, &child)? {
             Some((repository, git_dir)) => {
-                discover_repository(&repository, git_dir, Some(index), depth + 1, tree, seen)?
+                discover_repository(&repository, git_dir, depth + 1, tree, seen)?
             }
             None if seen.insert(child.clone()) => tree.missing.push(MissingSubmodule {
                 relative_path: child.strip_prefix(&tree.root).unwrap_or(&child).to_owned(),
-                path: child,
-                parent: index,
                 depth: depth + 1,
             }),
             None => {}
@@ -543,7 +535,6 @@ mod tests {
             tree.repositories[1].relative_path,
             Path::new("modules/child")
         );
-        assert_eq!(tree.repositories[1].parent, Some(0));
         assert_eq!(tree.repositories[1].depth, 1);
         assert_eq!(tree.repositories[1].issues.entries.len(), 1);
         let missing = tree
