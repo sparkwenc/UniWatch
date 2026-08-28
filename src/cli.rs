@@ -31,12 +31,6 @@ pub struct Options {
     pub edit: Option<PathBuf>,
 }
 
-impl Options {
-    pub fn needs_tree(&self) -> bool {
-        self.list || self.check || self.issues
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::error::ErrorKind;

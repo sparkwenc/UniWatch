@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use crate::issue::{IssueFile, issue_path};
+use crate::issue::IssueFile;
 
 const REPOSITORY_ENVIRONMENT: [&str; 4] = [
     "GIT_DIR",
@@ -116,7 +116,7 @@ fn discover_repository(
 
     tree.repositories.push(RepositoryNode {
         relative_path: path.strip_prefix(&tree.root).unwrap_or(&path).to_owned(),
-        issues: IssueFile::load(issue_path(&path)),
+        issues: IssueFile::load(path.join(".issue")),
         path: path.clone(),
         git_dir,
         depth,

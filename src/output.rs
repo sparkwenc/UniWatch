@@ -134,19 +134,6 @@ impl CheckProgress {
     }
 }
 
-enum TreeItem<'a> {
-    Repository(usize, &'a Path),
-    Missing(usize, &'a Path),
-}
-
-impl TreeItem<'_> {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Repository(_, path) | Self::Missing(_, path) => path,
-        }
-    }
-}
-
 pub fn write_list(
     mut output: impl Write,
     tree: &RepositoryTree,
@@ -161,22 +148,18 @@ pub fn write_list(
     let mut items = tree
         .repositories
         .iter()
-        .map(|repository| {
-            TreeItem::Repository(repository.depth, repository.relative_path.as_path())
-        })
-        .chain(
-            tree.missing
-                .iter()
-                .map(|module| TreeItem::Missing(module.depth, module.relative_path.as_path())),
-        )
+        .map(|repository| (repository.depth, repository.relative_path.as_path(), ""))
+        .chain(tree.missing.iter().map(|module| {
+            (
+                module.depth,
+                module.relative_path.as_path(),
+                " (not initialized)",
+            )
+        }))
         .collect::<Vec<_>>();
-    items.sort_by(|left, right| left.path().cmp(right.path()));
+    items.sort_by(|left, right| left.1.cmp(right.1));
 
-    for item in items {
-        let (depth, path, suffix) = match item {
-            TreeItem::Repository(depth, path) => (depth, path, ""),
-            TreeItem::Missing(depth, path) => (depth, path, " (not initialized)"),
-        };
+    for (depth, path, suffix) in items {
         writeln!(
             output,
             "{}\u{1f4c1} {}{}{}{}{}{}",
@@ -212,7 +195,10 @@ pub fn write_issues(
     let mut had_errors = false;
     for repository in &tree.repositories {
         let issue_file = &repository.issues;
-        if issue_file.entries.is_empty() && !issue_file.has_errors() {
+        if issue_file.entries.is_empty()
+            && issue_file.read_error.is_none()
+            && issue_file.parse_errors.is_empty()
+        {
             continue;
         }
         let indent = "   ".repeat(repository.depth);
@@ -296,11 +282,25 @@ pub fn write_check(
         if status.dirty == Some(true) {
             writeln!(output, "{indent}\u{26a0}\u{fe0f} Working tree not clean")?;
         }
-        if status.ahead > 0 {
-            write_divergence(&mut output, &indent, status, true, palette)?;
-        }
-        if status.behind > 0 {
-            write_divergence(&mut output, &indent, status, false, palette)?;
+        if status.ahead > 0 || status.behind > 0 {
+            let branch = status.branch.as_deref().unwrap_or("HEAD");
+            let upstream = status.upstream.as_deref().unwrap_or("upstream");
+            for (count, icon, relation) in [
+                (status.ahead, "\u{23eb}", "ahead of"),
+                (status.behind, "\u{23ec}", "behind"),
+            ] {
+                if count > 0 {
+                    writeln!(
+                        output,
+                        "{indent}{icon} {}{branch}{} is {count} commit{} {relation} {}{upstream}{}",
+                        palette.code("\x1b[32m"),
+                        palette.reset(),
+                        if count == 1 { "" } else { "s" },
+                        palette.code("\x1b[33m"),
+                        palette.reset()
+                    )?;
+                }
+            }
         }
         for warning in &status.warnings {
             writeln!(
@@ -383,29 +383,6 @@ fn status_is_notable(status: &crate::RepositoryCheck) -> bool {
         || status.ahead > 0
         || status.behind > 0
         || (status.branch.is_some() && !status.warnings.is_empty())
-}
-
-fn write_divergence(
-    output: &mut impl Write,
-    indent: &str,
-    status: &crate::RepositoryCheck,
-    ahead: bool,
-    palette: Palette,
-) -> io::Result<()> {
-    let branch = status.branch.as_deref().unwrap_or("HEAD");
-    let upstream = status.upstream.as_deref().unwrap_or("upstream");
-    let count = if ahead { status.ahead } else { status.behind };
-    writeln!(
-        output,
-        "{indent}{} {}{branch}{} is {count} commit{} {} {}{upstream}{}",
-        if ahead { "\u{23eb}" } else { "\u{23ec}" },
-        palette.code("\x1b[32m"),
-        palette.reset(),
-        if count == 1 { "" } else { "s" },
-        if ahead { "ahead of" } else { "behind" },
-        palette.code("\x1b[33m"),
-        palette.reset()
-    )
 }
 
 fn write_issue(

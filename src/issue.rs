@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use chrono::NaiveDate;
 
@@ -89,10 +89,6 @@ impl IssueFile {
             read_error: None,
         }
     }
-
-    pub fn has_errors(&self) -> bool {
-        self.read_error.is_some() || !self.parse_errors.is_empty()
-    }
 }
 
 fn parse_header(header: &str) -> Option<IssueKind> {
@@ -107,17 +103,11 @@ fn parse_header(header: &str) -> Option<IssueKind> {
 
 fn parse_deadline(header: &str) -> Option<NaiveDate> {
     let date = header.strip_prefix("[TODO, ")?.strip_suffix(']')?;
-    if date.len() != 8
-        || date.as_bytes()[2] != b'/'
-        || date.as_bytes()[5] != b'/'
-        || !date
-            .bytes()
-            .enumerate()
-            .all(|(index, byte)| index == 2 || index == 5 || byte.is_ascii_digit())
-    {
-        return None;
+    if date.len() == 8 {
+        NaiveDate::parse_from_str(date, "%m/%d/%y").ok()
+    } else {
+        None
     }
-    NaiveDate::parse_from_str(date, "%m/%d/%y").ok()
 }
 
 fn flush(current: &mut Option<Issue>, entries: &mut Vec<Issue>) {
@@ -137,10 +127,6 @@ fn flush(current: &mut Option<Issue>, entries: &mut Vec<Issue>) {
     if issue.content.iter().any(|line| !line.trim().is_empty()) {
         entries.push(issue);
     }
-}
-
-pub fn issue_path(repository: &Path) -> PathBuf {
-    repository.join(".issue")
 }
 
 #[cfg(test)]

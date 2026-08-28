@@ -36,9 +36,11 @@ fn run() -> Result<bool, String> {
     if let Some(directory) = &options.edit {
         edit_issue(directory)?;
     }
-    let Some(tree) = discover(&options)? else {
+    if !options.list && !options.check && !options.issues {
         return Ok(false);
-    };
+    }
+    let current = env::current_dir().map_err(|error| error.to_string())?;
+    let tree = RepositoryTree::discover(&current).map_err(|error| error.to_string())?;
 
     if options.list {
         write_list(io::stdout(), &tree, palette).map_err(|error| error.to_string())?;
@@ -117,16 +119,6 @@ fn fetch_ttl() -> Result<Duration, String> {
         .filter(|seconds| *seconds <= 99_999_999)
         .ok_or_else(|| "WCH_FETCH_TTL must be an integer from 0 to 99999999".to_owned())?;
     Ok(Duration::from_secs(seconds))
-}
-
-fn discover(options: &Options) -> Result<Option<RepositoryTree>, String> {
-    if !options.needs_tree() {
-        return Ok(None);
-    }
-    let current = env::current_dir().map_err(|error| error.to_string())?;
-    RepositoryTree::discover(&current)
-        .map(Some)
-        .map_err(|error| error.to_string())
 }
 
 fn edit_issue(directory: &Path) -> Result<(), String> {
