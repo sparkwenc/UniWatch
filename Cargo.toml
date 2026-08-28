@@ -7,3 +7,8 @@ license = "MIT"
 
 [dependencies]
 chrono = { version = "0.4.41", default-features = false, features = ["clock"] }
+shell-words = "1.1.0"
+
+[[bin]]
+name = "wch"
+path = "src/main.rs"

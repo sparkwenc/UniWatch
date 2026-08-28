@@ -1,0 +1,71 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "uniwatch-cli-test-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "--quiet"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn lists_repositories_and_issues_from_nested_directory() {
+    let temp = TempDir::new();
+    let nested = temp.0.join("nested/directory");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(temp.0.join(".issue"), "[PROB]\nintegration failure\n").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wch"))
+        .args(["-l", "-i"])
+        .current_dir(nested)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Repositories"));
+    assert!(stdout.contains(temp.0.file_name().unwrap().to_str().unwrap()));
+    assert!(stdout.contains("integration failure"));
+}
+
+#[test]
+fn edits_an_issue_in_any_repository() {
+    let temp = TempDir::new();
+    fs::write(temp.0.join(".issue"), "").unwrap();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_wch"))
+        .args(["-e", temp.0.to_str().unwrap()])
+        .current_dir(std::env::temp_dir())
+        .env_remove("VISUAL")
+        .env("EDITOR", "test -f")
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+}
