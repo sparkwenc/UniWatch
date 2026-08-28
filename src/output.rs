@@ -148,13 +148,6 @@ impl TreeItem<'_> {
     }
 }
 
-pub fn write_help(mut output: impl Write) -> io::Result<()> {
-    writeln!(
-        output,
-        "usage: wch [options]\noptions:\n  -h       show help\n  -l       list all repos\n  -c       check workspace\n  -f       force remote refresh (with -c)\n  -i       show issue list\n  -e <dir> edit issue file"
-    )
-}
-
 pub fn write_list(
     mut output: impl Write,
     tree: &RepositoryTree,

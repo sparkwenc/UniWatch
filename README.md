@@ -2,23 +2,26 @@
 
 `wch` inspects a Git repository and all initialized submodules below it. It works from any directory inside any Git repository; no `Core` path or repository-name allowlist is required.
 
-## Install
+## Build
 
 ```sh
-cargo install --path .
+cargo build --release
 ```
+
+The executable is written to `target/release/wch`.
 
 ## Usage
 
 ```text
-usage: wch [options]
-options:
-  -h       show help
-  -l       list all repos
-  -c       check workspace
-  -f       force remote refresh (with -c)
-  -i       show issue list
-  -e <dir> edit issue file
+Usage: wch [OPTIONS] <-l|-c|-i|-e <DIR>>
+
+Options:
+  -l          List all repositories
+  -c          Check workspace status
+  -f          Force remote refresh (with -c)
+  -i          Show issue list
+  -e <DIR>    Edit a repository issue file
+  -h, --help  Print help
 ```
 
 Options can be combined. Actions run in `-e`, `-l`, `-c`, `-i` order, matching the original command. `-e` may target any directory inside any Git repository and uses `$VISUAL`, `$EDITOR`, or `nvim`.

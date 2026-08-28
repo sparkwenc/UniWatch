@@ -5,6 +5,6 @@ pub mod issue;
 pub mod output;
 
 pub use check::{CheckConfig, CheckEvent, FetchState, RepositoryCheck, WorkspaceCheck};
-pub use cli::{Options, ParseOutcome};
+pub use cli::Options;
 pub use git::{DiscoveryError, MissingSubmodule, RepositoryNode, RepositoryTree};
 pub use issue::{Issue, IssueFile, IssueKind, IssueParseError};

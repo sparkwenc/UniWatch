@@ -6,9 +6,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use chrono::Local;
-use uniwatch::cli::{self, ParseOutcome};
+use clap::Parser;
 use uniwatch::git::nearest_repository;
-use uniwatch::output::{CheckProgress, Palette, write_check, write_help, write_issues, write_list};
+use uniwatch::output::{CheckProgress, Palette, write_check, write_issues, write_list};
 use uniwatch::{CheckConfig, CheckEvent, Options, RepositoryTree, WorkspaceCheck};
 
 enum CheckMessage {
@@ -27,13 +27,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<bool, String> {
-    let options = match cli::parse(env::args_os().skip(1)).map_err(|error| error.to_string())? {
-        ParseOutcome::Help => {
-            write_help(io::stdout()).map_err(|error| error.to_string())?;
-            return Ok(false);
-        }
-        ParseOutcome::Run(options) => options,
-    };
+    let options = Options::parse();
     let terminal = io::stdout().is_terminal();
     let interactive = terminal && env::var_os("TERM").is_some_and(|term| term != "dumb");
     let palette = Palette::new(terminal && env::var_os("NO_COLOR").is_none());
