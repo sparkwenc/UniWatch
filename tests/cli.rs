@@ -90,6 +90,24 @@ fn checks_a_repository_without_a_remote() {
 }
 
 #[test]
+fn ignores_inherited_git_repository_environment() {
+    let temp = TempDir::new();
+    let invalid = temp.0.join("not-a-git-directory");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_wch"))
+        .args(["-c", "-f"])
+        .current_dir(&temp.0)
+        .env("GIT_DIR", &invalid)
+        .env("GIT_WORK_TREE", &invalid)
+        .env("GIT_COMMON_DIR", &invalid)
+        .env("GIT_INDEX_FILE", &invalid)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+}
+
+#[test]
 fn rejects_invalid_fetch_ttl() {
     let temp = TempDir::new();
 

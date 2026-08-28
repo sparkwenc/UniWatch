@@ -6,6 +6,13 @@ use std::process::Command;
 
 use crate::issue::{IssueFile, issue_path};
 
+const REPOSITORY_ENVIRONMENT: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+];
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepositoryNode {
     pub path: PathBuf,
@@ -158,9 +165,7 @@ fn submodule_paths(repository: &Path) -> Result<Vec<String>, DiscoveryError> {
         }
     }
 
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repository)
+    let output = git_command(repository)
         .args([
             "config",
             "--null",
@@ -205,6 +210,15 @@ fn submodule_paths(repository: &Path) -> Result<Vec<String>, DiscoveryError> {
         .collect::<Result<Vec<_>, _>>()?;
     paths.sort();
     Ok(paths)
+}
+
+pub(crate) fn git_command(repository: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repository);
+    for variable in REPOSITORY_ENVIRONMENT {
+        command.env_remove(variable);
+    }
+    command
 }
 
 fn submodule_location(
@@ -288,14 +302,15 @@ fn resolve_git_dir(repository: &Path) -> Result<Option<PathBuf>, DiscoveryError>
             message: "Git directory is not a directory".into(),
         });
     }
-    resolve_common_dir(git_dir).map(Some)
+    validate_common_dir(&git_dir)?;
+    Ok(Some(git_dir))
 }
 
-fn resolve_common_dir(git_dir: PathBuf) -> Result<PathBuf, DiscoveryError> {
+fn validate_common_dir(git_dir: &Path) -> Result<(), DiscoveryError> {
     let path = git_dir.join("commondir");
     let content = match fs::read_to_string(&path) {
         Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(git_dir),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             return Err(DiscoveryError::Io {
                 path,
@@ -311,14 +326,21 @@ fn resolve_common_dir(git_dir: PathBuf) -> Result<PathBuf, DiscoveryError> {
         });
     }
     let value = Path::new(value);
-    canonicalize(
+    let common = canonicalize(
         &if value.is_absolute() {
             value.to_owned()
         } else {
             git_dir.join(value)
         },
         "unable to resolve common Git directory",
-    )
+    )?;
+    if !common.is_dir() {
+        return Err(DiscoveryError::InvalidGitFile {
+            path: common,
+            message: "common Git directory is not a directory".into(),
+        });
+    }
+    Ok(())
 }
 
 fn safe_relative_path(path: &str) -> bool {
@@ -388,6 +410,20 @@ mod tests {
             nearest_repository(&descendant).unwrap(),
             root.canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn git_commands_clear_repository_environment() {
+        let command = git_command(Path::new("."));
+        let environment = command.get_envs().collect::<Vec<_>>();
+
+        for variable in REPOSITORY_ENVIRONMENT {
+            assert!(
+                environment
+                    .iter()
+                    .any(|(name, value)| { *name == variable && value.is_none() })
+            );
+        }
     }
 
     #[test]
@@ -507,6 +543,26 @@ mod tests {
             "[submodule \"child\"]\n\tpath = child\n",
         )
         .unwrap();
+
+        assert!(matches!(
+            RepositoryTree::discover(&root),
+            Err(DiscoveryError::InvalidGitFile { .. })
+        ));
+    }
+
+    #[test]
+    fn reports_malformed_common_directory() {
+        let temp = TempDir::new();
+        let root = temp.0.join("root");
+        let git_dir = temp.0.join("worktrees/root");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(
+            root.join(".git"),
+            format!("gitdir: {}\n", git_dir.display()),
+        )
+        .unwrap();
+        fs::write(git_dir.join("commondir"), "\n").unwrap();
 
         assert!(matches!(
             RepositoryTree::discover(&root),
