@@ -9,6 +9,7 @@ use crate::issue::{IssueFile, issue_path};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RepositoryNode {
     pub path: PathBuf,
+    pub git_dir: PathBuf,
     pub relative_path: PathBuf,
     pub parent: Option<usize>,
     pub depth: usize,
@@ -35,6 +36,7 @@ pub enum DiscoveryError {
     NotRepository(PathBuf),
     Io { path: PathBuf, message: String },
     Git { context: String, message: String },
+    InvalidGitFile { path: PathBuf, message: String },
     InvalidSubmodulePath { repository: PathBuf, path: String },
 }
 
@@ -50,6 +52,13 @@ impl fmt::Display for DiscoveryError {
             }
             Self::Io { path, message } => write!(formatter, "{}: {message}", path.display()),
             Self::Git { context, message } => write!(formatter, "{context}: {message}"),
+            Self::InvalidGitFile { path, message } => {
+                write!(
+                    formatter,
+                    "invalid Git metadata at {}: {message}",
+                    path.display()
+                )
+            }
             Self::InvalidSubmodulePath { repository, path } => write!(
                 formatter,
                 "{} contains unsafe submodule path {path:?}",
@@ -63,49 +72,41 @@ impl std::error::Error for DiscoveryError {}
 
 impl RepositoryTree {
     pub fn discover(start: &Path) -> Result<Self, DiscoveryError> {
-        let root = nearest_repository(start)?;
+        let (root, git_dir) = nearest_repository_location(start)?;
         let mut tree = Self {
             root: root.clone(),
             repositories: Vec::new(),
             missing: Vec::new(),
         };
         let mut seen = HashSet::new();
-        discover_repository(&root, None, 0, &mut tree, &mut seen)?;
+        discover_repository(&root, git_dir, None, 0, &mut tree, &mut seen)?;
         Ok(tree)
     }
 }
 
 pub fn nearest_repository(start: &Path) -> Result<PathBuf, DiscoveryError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(start)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|error| DiscoveryError::Git {
-            context: "unable to run git".into(),
-            message: error.to_string(),
-        })?;
-    if !output.status.success() {
-        return Err(DiscoveryError::NotRepository(start.to_owned()));
+    nearest_repository_location(start).map(|(path, _)| path)
+}
+
+fn nearest_repository_location(start: &Path) -> Result<(PathBuf, PathBuf), DiscoveryError> {
+    let start = canonicalize(start, "unable to resolve current directory")?;
+    for repository in start.ancestors() {
+        if let Some(git_dir) = resolve_git_dir(repository)? {
+            return Ok((repository.to_owned(), git_dir));
+        }
     }
-    let path = String::from_utf8(output.stdout).map_err(|error| DiscoveryError::Git {
-        context: "git returned a non-UTF-8 repository path".into(),
-        message: error.to_string(),
-    })?;
-    canonicalize(
-        Path::new(path.trim_end()),
-        "unable to resolve Git repository",
-    )
+    Err(DiscoveryError::NotRepository(start))
 }
 
 fn discover_repository(
     path: &Path,
+    git_dir: PathBuf,
     parent: Option<usize>,
     depth: usize,
     tree: &mut RepositoryTree,
     seen: &mut HashSet<PathBuf>,
 ) -> Result<(), DiscoveryError> {
-    let path = canonicalize(path, "unable to resolve repository")?;
+    let path = path.to_owned();
     if !seen.insert(path.clone()) {
         return Ok(());
     }
@@ -115,6 +116,7 @@ fn discover_repository(
         relative_path: path.strip_prefix(&tree.root).unwrap_or(&path).to_owned(),
         issues: IssueFile::load(issue_path(&path)),
         path: path.clone(),
+        git_dir,
         parent,
         depth,
     });
@@ -127,18 +129,17 @@ fn discover_repository(
             });
         }
         let child = tree.repositories[index].path.join(&relative);
-        match exact_repository(&child) {
-            Ok(Some(repository)) => {
-                discover_repository(&repository, Some(index), depth + 1, tree, seen)?;
+        match submodule_location(&path, &child)? {
+            Some((repository, git_dir)) => {
+                discover_repository(&repository, git_dir, Some(index), depth + 1, tree, seen)?
             }
-            Ok(None) if seen.insert(child.clone()) => tree.missing.push(MissingSubmodule {
+            None if seen.insert(child.clone()) => tree.missing.push(MissingSubmodule {
                 relative_path: child.strip_prefix(&tree.root).unwrap_or(&child).to_owned(),
                 path: child,
                 parent: index,
                 depth: depth + 1,
             }),
-            Ok(None) => {}
-            Err(error) => return Err(error),
+            None => {}
         }
     }
     Ok(())
@@ -206,29 +207,118 @@ fn submodule_paths(repository: &Path) -> Result<Vec<String>, DiscoveryError> {
     Ok(paths)
 }
 
-fn exact_repository(path: &Path) -> Result<Option<PathBuf>, DiscoveryError> {
-    if !path.is_dir() {
+fn submodule_location(
+    parent: &Path,
+    path: &Path,
+) -> Result<Option<(PathBuf, PathBuf)>, DiscoveryError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(DiscoveryError::Io {
+                path: path.to_owned(),
+                message: error.to_string(),
+            });
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(DiscoveryError::InvalidSubmodulePath {
+            repository: parent.to_owned(),
+            path: path.display().to_string(),
+        });
+    }
+    if !metadata.is_dir() {
         return Ok(None);
     }
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|error| DiscoveryError::Git {
-            context: format!("unable to inspect {}", path.display()),
+    let path = canonicalize(path, "unable to resolve submodule")?;
+    if !path.starts_with(parent) {
+        return Err(DiscoveryError::InvalidSubmodulePath {
+            repository: parent.to_owned(),
+            path: path.display().to_string(),
+        });
+    }
+    Ok(resolve_git_dir(&path)?.map(|git_dir| (path, git_dir)))
+}
+
+fn resolve_git_dir(repository: &Path) -> Result<Option<PathBuf>, DiscoveryError> {
+    let marker = repository.join(".git");
+    let metadata = match fs::metadata(&marker) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(DiscoveryError::Io {
+                path: marker,
+                message: error.to_string(),
+            });
+        }
+    };
+    let git_dir = if metadata.is_dir() {
+        canonicalize(&marker, "unable to resolve Git directory")?
+    } else if metadata.is_file() {
+        let content = fs::read_to_string(&marker).map_err(|error| DiscoveryError::Io {
+            path: marker.clone(),
             message: error.to_string(),
         })?;
-    if !output.status.success() {
-        return Ok(None);
+        let value = content
+            .trim_end_matches(['\r', '\n'])
+            .strip_prefix("gitdir: ")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| DiscoveryError::InvalidGitFile {
+                path: marker.clone(),
+                message: "expected `gitdir: <path>`".into(),
+            })?;
+        let value = Path::new(value);
+        canonicalize(
+            &if value.is_absolute() {
+                value.to_owned()
+            } else {
+                repository.join(value)
+            },
+            "unable to resolve Git directory",
+        )?
+    } else {
+        return Err(DiscoveryError::InvalidGitFile {
+            path: marker,
+            message: "metadata is neither a file nor a directory".into(),
+        });
+    };
+    if !git_dir.is_dir() {
+        return Err(DiscoveryError::InvalidGitFile {
+            path: git_dir,
+            message: "Git directory is not a directory".into(),
+        });
     }
-    let root = String::from_utf8(output.stdout).map_err(|error| DiscoveryError::Git {
-        context: format!("git returned a non-UTF-8 path for {}", path.display()),
-        message: error.to_string(),
-    })?;
-    let root = canonicalize(Path::new(root.trim_end()), "unable to resolve submodule")?;
-    let path = canonicalize(path, "unable to resolve submodule")?;
-    Ok((root == path).then_some(root))
+    resolve_common_dir(git_dir).map(Some)
+}
+
+fn resolve_common_dir(git_dir: PathBuf) -> Result<PathBuf, DiscoveryError> {
+    let path = git_dir.join("commondir");
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(git_dir),
+        Err(error) => {
+            return Err(DiscoveryError::Io {
+                path,
+                message: error.to_string(),
+            });
+        }
+    };
+    let value = content.trim_end_matches(['\r', '\n']);
+    if value.is_empty() {
+        return Err(DiscoveryError::InvalidGitFile {
+            path,
+            message: "commondir is empty".into(),
+        });
+    }
+    let value = Path::new(value);
+    canonicalize(
+        &if value.is_absolute() {
+            value.to_owned()
+        } else {
+            git_dir.join(value)
+        },
+        "unable to resolve common Git directory",
+    )
 }
 
 fn safe_relative_path(path: &str) -> bool {
@@ -345,6 +435,30 @@ mod tests {
     }
 
     #[test]
+    fn discovers_repository_from_gitfile() {
+        let temp = TempDir::new();
+        let root = temp.init("root");
+        let child = temp.init("root/modules/child");
+        let git_dir = root.join(".git/modules/child");
+        fs::create_dir_all(git_dir.parent().unwrap()).unwrap();
+        fs::rename(child.join(".git"), &git_dir).unwrap();
+        fs::write(child.join(".git"), "gitdir: ../../.git/modules/child\n").unwrap();
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \"child\"]\n\tpath = modules/child\n",
+        )
+        .unwrap();
+
+        let tree = RepositoryTree::discover(&root).unwrap();
+
+        assert_eq!(tree.repositories.len(), 2);
+        assert_eq!(
+            tree.repositories[1].git_dir,
+            git_dir.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
     fn rejects_submodule_paths_outside_the_repository() {
         let temp = TempDir::new();
         let root = temp.init("root");
@@ -357,6 +471,46 @@ mod tests {
         assert!(matches!(
             RepositoryTree::discover(&root),
             Err(DiscoveryError::InvalidSubmodulePath { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_submodule_paths() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TempDir::new();
+        let root = temp.init("root");
+        let outside = temp.init("outside");
+        symlink(outside, root.join("escape")).unwrap();
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \"escape\"]\n\tpath = escape\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            RepositoryTree::discover(&root),
+            Err(DiscoveryError::InvalidSubmodulePath { .. })
+        ));
+    }
+
+    #[test]
+    fn reports_malformed_gitfile() {
+        let temp = TempDir::new();
+        let root = temp.init("root");
+        let child = root.join("child");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join(".git"), "not a gitfile\n").unwrap();
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \"child\"]\n\tpath = child\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            RepositoryTree::discover(&root),
+            Err(DiscoveryError::InvalidGitFile { .. })
         ));
     }
 

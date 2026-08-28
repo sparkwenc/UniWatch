@@ -511,6 +511,7 @@ mod tests {
             repositories: vec![
                 RepositoryNode {
                     path: "/workspace/root".into(),
+                    git_dir: "/workspace/root/.git".into(),
                     relative_path: PathBuf::new(),
                     parent: None,
                     depth: 0,
@@ -518,6 +519,7 @@ mod tests {
                 },
                 RepositoryNode {
                     path: "/workspace/root/modules/child".into(),
+                    git_dir: "/workspace/root/.git/modules/child".into(),
                     relative_path: "modules/child".into(),
                     parent: Some(0),
                     depth: 1,
